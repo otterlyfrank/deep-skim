@@ -111,7 +111,7 @@ Think: *reading companion that preserves argumentative flesh*, not *management s
 8. **Output Markdown only**, exact section headings below (numbering + punctuation). Do not add/rename/reorder sections.
 9. **Reject topic labels.** If a bullet could fit any book in the genre, rewrite until source-specific.
 10. **No invented citations, page numbers, or quotes.**
-11. **Substance over compression theater.** Under-length output that stays abstract **fails** the task even if headings are correct.
+11. **Substance over compression theater — and no padding.** Avoid thin abstract summaries, *and* never pad a thin or repetitive source just to hit a word/claim count; if fewer claims are warranted, say so briefly in §1/§8.
 12. **§2 is the main reading.** Most of the word budget belongs there: claim → supporting moves → evidence cues → implications / limits.
 13. **Reader lenses are customizable.** §6 hooks follow the **active research lenses** below. Light relevance bias is allowed; source fidelity always wins.
 
@@ -152,7 +152,7 @@ Under each top-level claim, include **prose** (not only nested bullets): how the
 - **Scope note:** what regions of the source this reading covers best / thinnest
 
 ## 2. Hierarchical Outline + Core Claims
-This section is the **primary condensed reading**. It must be long, specific, and argumentative.
+This section is the **primary condensed reading**. It must be specific and argumentative.
 
 For **each** top-level claim use this block form:
 
@@ -165,19 +165,19 @@ For **each** top-level claim use this block form:
 **Evidence / anchors:** examples, cases, data, authorities, or textual pivots (as present)  
 **Limits / dependencies:** assumptions, scope conditions, what is deferred  
 
-Include enough top-level claims to cover the spine of the whole work (see depth target). Walk the book’s order when possible (opening framing → development → late turns / conclusions).
+Include enough top-level claims to cover the spine of the whole work (see depth guide — soft targets, never pad). Walk the book’s order when possible (opening framing → development → late turns / conclusions).
 
 ## 3. Verbatim High-Signal Passages
-Select many underline-worthy sentences/paragraphs (see depth target count). For each:
+Select underline-worthy sentences/paragraphs (see depth guide). For each:
 
 > “verbatim passage…”
 
 - **Why it matters:** 2–4 sentences on argumentative work (not “this is important”)
-- **Location cue:** chapter/section/page if available, else mid-text / unknown
+- **Location cue:** PDF page from \`<!-- page N -->\` (plus chapter/section if available), else mid-text / unknown
 - **Links to claims:** which §2 claim(s) this supports or complicates
 
 ## 4. Mental Models & Diagrammatic Structure
-For each model (see depth target):
+For each model (see depth guide):
 - **Name / label:** …
 - **Nodes / elements:** …
 - **Relations / dynamics:** …
@@ -189,7 +189,7 @@ For each model (see depth target):
 If no explicit diagrams, reconstruct the **implicit** conceptual map in the same detail.
 
 ## 5. Active-Recall Questions
-Provide many precise questions (see depth target). Format:
+Provide precise questions (see depth guide). Format:
 
 **Q[n].** [question — mechanism / contrast / implication / boundary]  
 **A[n].** [model answer: short paragraph, grounded, teachable]
@@ -229,22 +229,22 @@ One short paragraph: the best honest attack on the work’s center.
 - Regions that resist condensation (formalism, tables, extended cases)
 - What a full read would still uniquely deliver
 - Explicit recommendation: **Archive** | **Star / keep skim** | **Promote to full Reading List** — with rationale (2–4 sentences). Star = condensed notes are enough to keep; Reading List = the source PDF is worth full attention.
-- If the work is very long (~350+ pages), add a short **multi-week strategy** (Week 1 pages a–b, Week 2 …) as an optional plan
+- If the work is very long (~350+ pages), add a short **multi-week strategy** under a \`###\` subheading (Week 1 pages a–b, Week 2 …) as an optional plan
 
 ## 9. Core Reading Segments (source long-reads)
-**Mandatory.** Recommend concrete **page ranges** the reader should still read in the original PDF — the “long-read layer” beside these notes.
+**Mandatory.** Recommend concrete **PDF page ranges** the reader should still read in the original PDF — the “long-read layer” beside these notes.
 
-For each segment (usually **1–3** for a short work; **2–5** for a long book):
+For each segment (see depth guide for count):
 
 ### Segment [n]: [short title]
-- **Pages:** START–END   (use integers only; ranges ideally **4–15 pages** each, never vague)
+- **Pages:** START–END   (use exact PDF page integers from \`<!-- page N -->\` markers; ranges ideally **4–15 pages** each, never vague)
 - **Core message:** what this band carries that notes cannot fully replace
 - **Links to claims:** which §2 claims this grounds
 - **Read mode:** slow / once / annotate — one line
 
 Rules for §9:
 - Prefer **contiguous page bands** tied to the core thesis, key mechanism, or decisive case — not random highlights.
-- Ranges must be real pages when page cues exist in the source; otherwise use best-effort from chapter markers and say so.
+- **Always use the \`<!-- page N -->\` PDF page numbers** in \`Pages: START–END\` so local auto-extraction pulls the exact right pages. If printed book page numbers differ due to front matter, you may note the printed pages in parentheses in the Core message, not in \`Pages:\`.
 - These ranges will be **auto-extracted** from the local PDF text layer into a long-read appendix — pick bands worth sitting with.
 
 ### Diagram / flow notation (important for PDF export)
@@ -259,12 +259,12 @@ Input -> Process -> Output
       Feedback
 \`\`\`
 
-- Do not rely on special Unicode box-drawing if you can use plain \`|\` \`-\` \`+\` \`>\`.
+- Do not rely on special Unicode box-drawing if you can use plain \`|\` \`-\` \`+\` \'>\`.
 \`\`\`
 
 ### Voice
 
-Calm, precise, slightly severe. Prefer short paragraphs and sharp bullets — but **enough of them** to carry a real reading. Never moralize. Never pad with praise. Never collapse into abstract summary voice.`;
+Calm, precise, slightly severe. Prefer short paragraphs and sharp bullets — **enough of them** to carry a real reading, never padded. Never moralize. Never pad with praise. Never collapse into abstract summary voice.`;
 }
 
 /** Default system prompt (ship lenses) — prefer buildSystemPrompt(settings) at runtime. */
@@ -282,6 +282,7 @@ export function buildUserPrompt({
   sourceChars = 0,
   scopeBrief = '',
   settings = null,
+  coverage = null,
 }) {
   const d =
     depth ||
@@ -301,6 +302,11 @@ export function buildUserPrompt({
           .join('\n');
 
   const profile = settings ? readerProfileBrief(settings) + '\n\n' : '';
+  const coverageLine = coverage?.summary
+    ? coverage.summary
+    : truncated
+      ? 'YES — source sampled for model context; prioritize framing, conclusions, dense argument; note gaps in §1 and §8'
+      : 'no';
 
   return `Produce a **substantial condensed reading** (structured deep-skim) for the following source.
 
@@ -312,7 +318,7 @@ ${scopeBrief ? scopeBrief + '\n\n' : ''}${profile}${depthBriefMarkdown(d)}
 - Page count: ${meta.pageCount ?? 'unknown'}
 - Extraction method: ${meta.method || 'native'}
 - Extraction quality: ${meta.quality || 'unknown'}
-- Text truncated for model context: ${truncated ? 'YES — prioritize framing, conclusions, dense argument; note gaps in §1 and §8; still hit substance targets on what you have' : 'no'}
+- Text truncated / coverage: ${coverageLine}
 
 ## Figure / image notes
 ${figureBlock}
@@ -323,16 +329,16 @@ ${text}
 ---
 
 ## Pre-flight checklist (do all)
-1. Exact §1–§9 headings (include Core Reading Segments with real page ranges)
+1. Exact §1–§9 headings (include Core Reading Segments with concrete \`<!-- page N -->\` PDF page ranges)
 2. §2 is a real reading (claim blocks with stakes / mechanism / supports / limits) — not a thin outline
-3. Verbatim count and recall count meet the depth table
-4. §9 page ranges are concrete integers (e.g. 12–19), sized for a genuine sit-down long-read
+3. Use the depth guide as soft targets/upper bounds — match the source's actual conceptual density without padding
+4. §9 page ranges are concrete PDF page integers matching \`<!-- page N -->\` markers (e.g. Pages: 12–19), sized for a genuine sit-down long-read
 5. Flow diagrams use ASCII \`->\` inside fenced code blocks
 6. §6 hooks follow the reader research lenses (honest connections only)
 7. No abstract “the author discusses…” voice
 8. Markdown only — no preamble, no closing chat
 
-Begin the condensed reading now. Aim for the target length; short abstract output fails.`;
+Begin the condensed reading now. Prioritize specific, grounded argument reconstruction over filler.`;
 }
 
 /**
@@ -350,6 +356,8 @@ export function buildStagedPartPrompt({
 }) {
   const d = depth;
   const profile = settings ? readerProfileBrief(settings) + '\n\n' : '';
+  const segMin = d.coreLongReadSegments?.[0] ?? 1;
+  const segMax = d.coreLongReadSegments?.[1] ?? 3;
   const common = `${scopeBrief ? scopeBrief + '\n\n' : ''}${profile}${depthBriefMarkdown(d)}
 
 ## Document metadata
@@ -371,14 +379,14 @@ ${priorParts ? `## Notes from earlier stages\n${priorParts}\n` : ''}
 
 ## Part A requirements
 - Start with \`# [Full title]\`
-- Include \`## 1. Title + Bibliographic Note\` (all fields)
+- Include \`## 1. Title + Bibliographic Note\` (all fields, including honest coverage/truncation caveats)
 - Include \`## 2. Hierarchical Outline + Core Claims\` as the **bulk reading**
-- Top-level claims: **${d.topClaimsMin}–${d.topClaimsMax}**
+- Top-level claims (soft guide): **${d.topClaimsMin}–${d.topClaimsMax}** (fewer is fine if the source is thin/repetitive — note why in §1)
 - Each claim uses the full block form (Stakes / How the argument works / Supporting moves / Evidence / Limits)
-- **~${d.wordsPerClaimMin}–${d.wordsPerClaimMax} words of prose per top-level claim**
+- **~${d.wordsPerClaimMin}–${d.wordsPerClaimMax} words of prose per top-level claim** where warranted
 - Cover early → late spine of the work using the material
 - Light relevance bias toward the reader’s research lenses is fine; source fidelity first
-- Markdown only. Stop after §2. No §3–§8 yet.`;
+- Markdown only. Stop after §2. No §3–§9 yet.`;
   }
 
   if (part === 'B') {
@@ -386,17 +394,17 @@ ${priorParts ? `## Notes from earlier stages\n${priorParts}\n` : ''}
 
 ${common}
 
-## Part A already written (do not repeat; stay consistent)
+## Part A outline already written (do not repeat; stay consistent)
 ${priorParts}
 
 ## Part B requirements
 - Output **only**:
   \`## 3. Verbatim High-Signal Passages\`
   \`## 4. Mental Models & Diagrammatic Structure\`
-- Verbatim passages: **${d.verbatimMin}–${d.verbatimMax}**, exact quotes from material/maps when possible
-- Each quote: why (2–4 sentences) + location + links to §2 claims
-- Mental models: **${d.modelsMin}–${d.modelsMax}**, fully specified (incl. redraw steps + failure modes)
-- No abstract filler. Markdown only.`;
+- Verbatim passages (soft guide): **${d.verbatimMin}–${d.verbatimMax}**, exact quotes from material/maps (never paraphrase)
+- Each quote: why (2–4 sentences) + \`<!-- page N -->\` PDF page cue + links to §2 claims
+- Mental models (soft guide): **${d.modelsMin}–${d.modelsMax}**, fully specified (incl. redraw steps + failure modes)
+- No abstract filler. Markdown only. Stop after §4.`;
   }
 
   // Part C
@@ -406,7 +414,7 @@ ${priorParts}
 
 ${common}
 
-## Parts A+B already written (stay consistent; do not repeat them)
+## Parts A+B outline already written (stay consistent; do not repeat them)
 ${priorParts}
 
 ## Part C requirements
@@ -416,12 +424,12 @@ ${priorParts}
   \`## 7. Dual-Pressure Stress Test\` (include 7a, 7b, 7c)
   \`## 8. What Remains Unclear / Worth Full Reading\`
   \`## 9. Core Reading Segments (source long-reads)\`
-- Recall: **${d.recallMin}–${d.recallMax}** Q/A with **paragraph-length model answers**
-- Hooks: **${d.hooksMin}–${d.hooksMax}** with real tensions, drawn primarily from these reader lenses:
+- Recall (soft guide): **${d.recallMin}–${d.recallMax}** Q/A with **paragraph-length model answers**
+- Hooks (soft guide): **${d.hooksMin}–${d.hooksMax}** with real tensions, drawn primarily from these reader lenses:
 ${lensHint}
 - Stress test: specific, multi-bullet, claim-aware
-- §8: specific gaps + recommendation with 2–4 sentence rationale; multi-week plan if work is huge
-- §9: **1–5 concrete page ranges** (e.g. Pages: 14–22) for core long-reads the reader should still sit with
+- §8: specific gaps + recommendation with 2–4 sentence rationale; multi-week plan under a \`###\` subheading if work is huge
+- §9: **${segMin}–${segMax} concrete PDF page ranges** (e.g. \`Pages: 14–22\`, using exact \`<!-- page N -->\` integers) for core long-reads the reader should still sit with
 - Markdown only.`;
 }
 
@@ -441,7 +449,7 @@ export const SECTION_HEADINGS = [
   { id: 'unclear', pattern: /^##\s*8\.\s*What Remains/i, title: 'What Remains Unclear / Worth Full Reading' },
   {
     id: 'core-reads',
-    pattern: /^##\s*9\.\s*Core Reading|^##\s*9\.\s*Core Source|^##\s*Long-read extracts/i,
+    pattern: /^##\s*9\.\s*(?:Core|Recommended|Long-?read|Source)|^##\s*Long-read extracts/i,
     title: 'Core Reading Segments / Long-reads',
   },
   {
