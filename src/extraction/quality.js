@@ -4,13 +4,15 @@
  */
 
 const CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g;
-const GARBAGE_RE = /[�]|[\uFFFD]/g;
+const GARBAGE_RE = /[]|[\uFFFD]/g;
 // Common mojibake / broken encoding patterns
 const MOJIBAKE_RE = /Ã.|Â.|â€™|â€œ|â€/g;
+// Unicode-aware letter matching (Latin, Greek, Cyrillic, CJK, Arabic, Hebrew, etc.)
+const LETTER_RE = /\p{L}/gu;
 
 /**
  * Score a single page's extracted text.
- * @returns {{ score: number, chars: number, words: number, issues: string[] }}
+ * @returns {{ pageIndex: number, score: number, chars: number, words: number, issues: string[] }}
  */
 export function scorePageText(text, pageIndex = 0) {
   const raw = text || '';
@@ -46,7 +48,7 @@ export function scorePageText(text, pageIndex = 0) {
   }
 
   // High symbol ratio often means broken encoding or vector-only extraction junk
-  const letters = (raw.match(/[A-Za-z\u00C0-\u024F]/g) || []).length;
+  const letters = (raw.match(LETTER_RE) || []).length;
   const letterRatio = chars ? letters / chars : 0;
   if (chars > 80 && letterRatio < 0.35) {
     score -= 0.35;

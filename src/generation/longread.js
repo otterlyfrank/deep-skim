@@ -3,6 +3,28 @@
  * pull real source text by <!-- page N --> markers, attach to skim.
  */
 
+// Strict page-range matcher: requires explicit page/pp/p/range cue so year spans (1914–1918)
+// or claim numbers (1–3) are never misread as page ranges.
+const EXPLICIT_PAGE_RANGE_RE =
+  /(?:pages?|pp\.?|p\.?|range)\s*(?:\*\*)?\s*:?\s*(?:\*\*)?\s*(?:p(?:p)?\.?\s*)?(\d+)\s*[–—\-]+\s*(?:p(?:p)?\.?\s*)?(\d+)/i;
+
+function validateAndClampRange(rawStart, rawEnd, { totalPages = null, minPage = 1 } = {}) {
+  const start = Number(rawStart);
+  const end = Number(rawEnd);
+  if (!Number.isInteger(start) || !Number.isInteger(end)) return null;
+  const minBound = Math.max(1, Number(minPage) || 1);
+  if (start < minBound || end < start) return null;
+
+  let clampedEnd = end;
+  if (totalPages != null && totalPages > 0) {
+    if (start > totalPages) return null;
+    if (clampedEnd > totalPages) clampedEnd = totalPages;
+  }
+
+  if (clampedEnd < start || clampedEnd - start > 60) return null;
+  return { start, end: clampedEnd };
+}
+
 /**
  * Parse recommended reading segments from deep-skim markdown.
  * Accepts patterns like:
@@ -11,13 +33,21 @@
  *   - p.12–p.18 / pp. 12-18
  *   - **Range:** 100-120
  *
+ * Rejects bare number spans (such as years 1914–1918) and validates bounds against totalPages.
+ *
+ * @param {string} markdown
+ * @param {{ totalPages?: number|null, minPage?: number }} [opts]
  * @returns {{ title: string, start: number, end: number, why: string, claimLinks: string }[]}
  */
-export function parseRecommendedSegments(markdown) {
+export function parseRecommendedSegments(markdown, { totalPages = null, minPage = 1 } = {}) {
   const text = markdown || '';
   const section =
-    text.match(/##\s*9\.\s*Core[\s\S]*?(?=##\s*\d+\.|$)/i)?.[0] ||
-    text.match(/##\s*8\.\s*What Remains[\s\S]*?(?=##\s*9\.|$)/i)?.[0] ||
+    text.match(
+      /(?:^|\n)##\s*9\.\s*[^\n]*[\s\S]*?(?=\n##\s*(?:\d+\.|Long-read extracts)|$)/i
+    )?.[0] ||
+    text.match(
+      /(?:^|\n)##\s*8\.\s*What Remains[\s\S]*?(?=\n##\s*(?:9\.|Long-read extracts)|$)/i
+    )?.[0] ||
     text;
 
   const segments = [];
@@ -32,32 +62,28 @@ export function parseRecommendedSegments(markdown) {
   };
 
   for (const line of lines) {
-    const range =
-      line.match(
-        /(?:pages?|pp\.?|p\.?|range)\s*:?\s*(\d+)\s*[–—\-]+\s*(?:p(?:p)?\.?\s*)?(\d+)/i
-      ) || line.match(/\b(\d+)\s*[–—\-]\s*(\d+)\b/);
+    const range = line.match(EXPLICIT_PAGE_RANGE_RE);
 
     const titleMatch = line.match(
-      /(?:\*\*)?(?:segment|reading|core|assignment|title)\s*(?:\d+)?(?:\*\*)?\s*[:.—-]\s*(.+)/i
+      /^(?:###\s*)?(?:\*\*)?(?:segment|reading|core|assignment|title)\s*(?:\d+)?(?:\*\*)?\s*[:.—-]\s*(.+)/i
     );
 
     if (range) {
-      const start = Number(range[1]);
-      const end = Number(range[2]);
-      if (start > 0 && end >= start && end - start <= 80) {
-        // new segment if we already have a range, or start one
+      const valid = validateAndClampRange(range[1], range[2], { totalPages, minPage });
+      if (valid) {
         if (current?.start != null) flush();
         current = {
           title: current?.title || `Core reading ${segments.length + 1}`,
-          start: Math.min(start, end),
-          end: Math.max(start, end),
-          why: '',
-          claimLinks: '',
+          start: valid.start,
+          end: valid.end,
+          why: current?.why || '',
+          claimLinks: current?.claimLinks || '',
         };
       }
     }
 
     if (titleMatch && !/pages?|pp\.?/i.test(titleMatch[1])) {
+      if (current?.start != null) flush();
       if (!current) {
         current = {
           title: clean(titleMatch[1]),
@@ -80,19 +106,21 @@ export function parseRecommendedSegments(markdown) {
   }
   flush();
 
-  // Also scan whole doc for explicit "Core reading" blocks
+  // Also scan whole doc for explicit "Core reading" blocks (still requiring explicit page cue)
   if (!segments.length) {
     const blockRe =
       /(?:###?\s*)?(?:Core reading|Reading assignment|Long-read)\s*(\d+)?[:.\s-]*([^\n]*)\n([\s\S]*?)(?=\n###?\s|\n##\s|$)/gi;
     let m;
     while ((m = blockRe.exec(text)) !== null) {
       const body = m[3] || '';
-      const r = body.match(/(\d+)\s*[–—\-]\s*(\d+)/);
+      const r = body.match(EXPLICIT_PAGE_RANGE_RE);
       if (!r) continue;
+      const valid = validateAndClampRange(r[1], r[2], { totalPages, minPage });
+      if (!valid) continue;
       segments.push({
         title: clean(m[2]) || `Core reading ${m[1] || segments.length + 1}`,
-        start: Number(r[1]),
-        end: Number(r[2]),
+        start: valid.start,
+        end: valid.end,
         why: clean(body).slice(0, 400),
         claimLinks: '',
       });
@@ -129,7 +157,6 @@ export function extractPagesFromSource(sourceText, startPage, endPage) {
   }
 
   if (!indices.length) {
-    // No markers: approximate by equal slices if pageCount unknown — return empty
     return {
       text: '',
       found: false,
@@ -152,7 +179,6 @@ export function extractPagesFromSource(sourceText, startPage, endPage) {
   }
 
   if (!parts.length) {
-    // Closest pages if exact range missing
     const pages = indices.map((x) => x.page);
     const minP = Math.min(...pages);
     const maxP = Math.max(...pages);
@@ -178,34 +204,43 @@ export function extractPagesFromSource(sourceText, startPage, endPage) {
 /**
  * After LLM generation, attach real source long-reads for recommended segments.
  */
-export function attachLongReadExtracts(markdown, sourceText, { maxSegments = 4 } = {}) {
-  let segments = parseRecommendedSegments(markdown);
-  if (!segments.length) {
-    // Heuristic fallback: early framing + late argument if page markers exist
-    const markers = [...(sourceText || '').matchAll(/<!--\s*page\s+(\d+)\s*-->/gi)].map((x) =>
-      Number(x[1])
-    );
-    if (markers.length >= 8) {
-      const min = Math.min(...markers);
-      const max = Math.max(...markers);
-      const mid = Math.floor((min + max) / 2);
-      segments = [
-        {
-          title: 'Opening / framing (auto)',
-          start: min,
-          end: Math.min(min + 6, mid - 1),
-          why: 'Auto-selected opening band — model did not emit explicit ranges.',
-          claimLinks: '',
-        },
-        {
-          title: 'Late argument / close (auto)',
-          start: Math.max(mid, max - 8),
-          end: max,
-          why: 'Auto-selected closing band — model did not emit explicit ranges.',
-          claimLinks: '',
-        },
-      ];
-    }
+export function attachLongReadExtracts(
+  markdown,
+  sourceText,
+  { maxSegments = 4, totalPages = null } = {}
+) {
+  const markers = [...(sourceText || '').matchAll(/<!--\s*page\s+(\d+)\s*-->/gi)].map((x) =>
+    Number(x[1])
+  );
+  const inferredMax = markers.length ? Math.max(...markers) : null;
+  const inferredMin = markers.length ? Math.min(...markers) : 1;
+  const effectiveTotalPages = totalPages ?? inferredMax;
+
+  let segments = parseRecommendedSegments(markdown, {
+    totalPages: effectiveTotalPages,
+    minPage: inferredMin,
+  });
+
+  if (!segments.length && markers.length >= 8) {
+    const min = inferredMin;
+    const max = inferredMax;
+    const mid = Math.floor((min + max) / 2);
+    segments = [
+      {
+        title: 'Opening / framing (auto)',
+        start: min,
+        end: Math.min(min + 6, mid - 1),
+        why: 'Auto-selected opening band — model did not emit explicit valid ranges.',
+        claimLinks: '',
+      },
+      {
+        title: 'Late argument / close (auto)',
+        start: Math.max(mid, max - 8),
+        end: max,
+        why: 'Auto-selected closing band — model did not emit explicit valid ranges.',
+        claimLinks: '',
+      },
+    ];
   }
 
   segments = segments.slice(0, maxSegments);
@@ -237,8 +272,8 @@ export function attachLongReadExtracts(markdown, sourceText, { maxSegments = 4 }
   // Remove auto-appended prior long-read section if regenerating
   let base = markdown.replace(/\n## Long-read extracts from source[\s\S]*$/i, '').trimEnd();
 
-  // Ensure §9 recommendations exist or append a short pointer
-  if (!/##\s*9\.\s*Core/i.test(base)) {
+  // Ensure §9 recommendations exist or append a short pointer (resilient heading check)
+  if (!/^##\s*9\./im.test(base)) {
     base += `\n\n## 9. Core Reading Segments (source long-reads)\n`;
     for (const seg of segments) {
       base += `\n### ${seg.title}\n- **Pages:** ${seg.start}–${seg.end}\n- **Why:** ${seg.why || 'Core message band'}\n`;
@@ -291,10 +326,13 @@ export function buildMultiWeekPlan({ pageCount = 0, sourceChars = 0 } = {}) {
   return { pages, weeks, plan };
 }
 
+/**
+ * Uses ### heading so injecting inside §8 does not break ## section parsing.
+ */
 export function multiWeekPlanMarkdown(plan) {
   if (!plan) return '';
   const lines = [
-    `## Multi-week reading strategy (optional)`,
+    `### Multi-week reading strategy (optional)`,
     ``,
     `This source is long (~${plan.pages} pages). Optional plan: **${plan.weeks} weekly deep-skims**, then a final synthesis pass.`,
     ``,

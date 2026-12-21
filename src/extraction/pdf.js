@@ -1,6 +1,6 @@
 /**
  * PDF text extraction pipeline.
- * Primary: pdf.js native text layer.
+ * Primary: pdf.js native text layer (with two-column reading order & academic cleanup).
  * Fallback (preferred): cloud vision OCR via Gemini API key (no local bridge).
  * Optional advanced: local Unlimited/DeepSeek OCR bridge.
  */
@@ -72,27 +72,230 @@ export async function extractNativeText(pdf, { onProgress } = {}) {
 }
 
 /**
- * Rebuild approximate reading order from pdf.js text items.
- * Groups by Y-position (lines), then sorts by X within line.
+ * Rejoin words hyphenated across line breaks while preserving intentional
+ * capitalized compounds and Markdown list bullets.
  */
-function rebuildReadingOrder(textContent) {
-  const items = (textContent.items || []).filter((it) => it.str != null && it.str.length);
-  if (!items.length) return '';
+export function dehyphenateText(text) {
+  return String(text || '').replace(/(\p{L}{2,})-\r?\n[ \t]*(\p{Ll}\p{L}*)/gu, '$1$2');
+}
 
-  // transform: [scaleX, skewY, skewX, scaleY, tx, ty]
-  const enriched = items.map((it) => {
-    const t = it.transform || [1, 0, 0, 1, 0, 0];
-    return {
-      str: it.str,
-      x: t[4],
-      y: t[5],
-      h: Math.abs(t[3]) || it.height || 10,
-      hasEOL: !!it.hasEOL,
-    };
+function normalizeRunningLine(line) {
+  return String(line || '')
+    .replace(/\d+/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+const STANDALONE_FOLIO_RE = /^\s*(?:\d{1,4}|[ivxlcdm]{1,6})\s*$/i;
+
+/**
+ * Detect a consistent printed-page to PDF-page offset from page folios
+ * (offset = pdfPage - printedPage). Returns null when folios are absent or inconsistent.
+ */
+export function detectPrintedPageOffset(pageTexts = []) {
+  if (!Array.isArray(pageTexts) || pageTexts.length < 4) return null;
+
+  const offsetCounts = new Map();
+  let totalFolioPages = 0;
+
+  for (let i = 0; i < pageTexts.length; i++) {
+    const pdfPage = i + 1;
+    const lines = String(pageTexts[i] || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (!lines.length) continue;
+
+    const candidates = [lines[0], lines[lines.length - 1]];
+    let printed = null;
+    for (const line of candidates) {
+      let m = line.match(/^(\d{1,4})$/);
+      if (!m) m = line.match(/^(\d{1,4})\s{2,}\S/);
+      if (!m) m = line.match(/\S\s{2,}(\d{1,4})$/);
+      if (m) {
+        const val = Number(m[1]);
+        const off = pdfPage - val;
+        if (val >= 1 && val <= pageTexts.length + 50 && off >= -10 && off <= 120) {
+          printed = val;
+          break;
+        }
+      }
+    }
+    if (printed != null) {
+      totalFolioPages += 1;
+      const off = pdfPage - printed;
+      offsetCounts.set(off, (offsetCounts.get(off) || 0) + 1);
+    }
+  }
+
+  if (totalFolioPages < 3) return null;
+  let bestOffset = null;
+  let bestCount = 0;
+  for (const [off, count] of offsetCounts.entries()) {
+    if (count > bestCount) {
+      bestOffset = off;
+      bestCount = count;
+    }
+  }
+
+  const minRequired = Math.min(5, Math.max(3, Math.floor(pageTexts.length * 0.25)));
+  const confidence = bestCount / totalFolioPages;
+  if (bestCount < minRequired || confidence < 0.55) return null;
+
+  return {
+    offset: bestOffset,
+    confidence: Math.round(confidence * 100) / 100,
+    matchedPages: bestCount,
+  };
+}
+
+/**
+ * Clean academic PDF page texts:
+ * - Rejoin line-break hyphens
+ * - Strip repeated running headers/footers across pages (when >= 6 pages)
+ * - Strip isolated page folio lines at top/bottom of pages
+ */
+export function cleanAcademicPageTexts(pageTexts = []) {
+  if (!Array.isArray(pageTexts) || !pageTexts.length) return [];
+
+  const splitPages = pageTexts.map((raw) =>
+    String(raw || '')
+      .split(/\r?\n/)
+      .map((l) => l.trimEnd())
+  );
+
+  const repeatedHeaders = new Set();
+  const repeatedFooters = new Set();
+
+  if (splitPages.length >= 6) {
+    const headerCounts = new Map();
+    const footerCounts = new Map();
+    for (const lines of splitPages) {
+      const nonEmpty = lines.map((l) => l.trim()).filter(Boolean);
+      if (nonEmpty.length < 3) continue;
+      const h = normalizeRunningLine(nonEmpty[0]);
+      const f = normalizeRunningLine(nonEmpty[nonEmpty.length - 1]);
+      if (h.length >= 3 && h.length <= 90) {
+        headerCounts.set(h, (headerCounts.get(h) || 0) + 1);
+      }
+      if (f.length >= 3 && f.length <= 90) {
+        footerCounts.set(f, (footerCounts.get(f) || 0) + 1);
+      }
+    }
+    const threshold = Math.max(4, Math.ceil(splitPages.length * 0.35));
+    for (const [k, c] of headerCounts.entries()) {
+      if (c >= threshold) repeatedHeaders.add(k);
+    }
+    for (const [k, c] of footerCounts.entries()) {
+      if (c >= threshold) repeatedFooters.add(k);
+    }
+  }
+
+  return splitPages.map((lines) => {
+    const cleaned = [...lines];
+    // Find first and last non-empty indices
+    const firstIdx = cleaned.findIndex((l) => l.trim().length > 0);
+    if (firstIdx !== -1) {
+      const nonEmptyCount = cleaned.filter((l) => l.trim().length > 0).length;
+      if (nonEmptyCount >= 3) {
+        const firstTrim = cleaned[firstIdx].trim();
+        if (
+          STANDALONE_FOLIO_RE.test(firstTrim) ||
+          repeatedHeaders.has(normalizeRunningLine(firstTrim))
+        ) {
+          cleaned[firstIdx] = '';
+        }
+      }
+    }
+
+    let lastIdx = -1;
+    for (let i = cleaned.length - 1; i >= 0; i--) {
+      if (cleaned[i].trim().length > 0) {
+        lastIdx = i;
+        break;
+      }
+    }
+    if (lastIdx !== -1) {
+      const nonEmptyCount = cleaned.filter((l) => l.trim().length > 0).length;
+      if (nonEmptyCount >= 3) {
+        const lastTrim = cleaned[lastIdx].trim();
+        if (
+          STANDALONE_FOLIO_RE.test(lastTrim) ||
+          repeatedFooters.has(normalizeRunningLine(lastTrim))
+        ) {
+          cleaned[lastIdx] = '';
+        }
+      }
+    }
+
+    const joined = cleaned.join('\n').replace(/^\n+|\n+$/g, '');
+    return dehyphenateText(joined);
   });
+}
 
-  // Sort top-to-bottom (pdf y increases upward), then left-to-right
-  enriched.sort((a, b) => {
+/**
+ * Extract a lightweight TOC/outline string from PDF outline metadata or early pages.
+ */
+export function extractTocOutline(pageTexts = [], pdfOutline = null, { maxChars = 2000 } = {}) {
+  if (Array.isArray(pdfOutline) && pdfOutline.length) {
+    const lines = [];
+    const walk = (nodes, depth = 0) => {
+      for (const n of nodes || []) {
+        if (lines.length >= 45) return;
+        const title = String(n?.title || '').replace(/\s+/g, ' ').trim();
+        if (title) {
+          lines.push(`${'  '.repeat(Math.min(depth, 3))}- ${title}`);
+        }
+        if (Array.isArray(n?.items) && n.items.length) {
+          walk(n.items, depth + 1);
+        }
+      }
+    };
+    walk(pdfOutline);
+    if (lines.length) {
+      return lines.join('\n').slice(0, maxChars);
+    }
+  }
+
+  if (!Array.isArray(pageTexts) || !pageTexts.length) return '';
+  const scanLimit = Math.min(18, pageTexts.length);
+  const tocLines = [];
+  let inToc = false;
+
+  for (let i = 0; i < scanLimit; i++) {
+    const text = String(pageTexts[i] || '');
+    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (!inToc) {
+      const tocIdx = lines.findIndex((l) => /^(?:table\s+of\s+)?contents\b/i.test(l) && l.length < 40);
+      if (tocIdx === -1) continue;
+      inToc = true;
+      for (const l of lines.slice(tocIdx + 1)) {
+        if (tocLines.length >= 35) break;
+        if (l.length >= 4 && l.length <= 120) tocLines.push(l);
+      }
+    } else {
+      // Continue collecting TOC if next page still looks TOC-like (many lines ending in numbers or chapter labels)
+      const tocLike = lines.filter(
+        (l) => /\b\d{1,4}\s*$/.test(l) || /^(?:chapter|part|section|appendix|\d+\.|[ivx]+\.)\s+/i.test(l)
+      ).length;
+      if (lines.length && tocLike / lines.length >= 0.35 && tocLines.length < 35) {
+        for (const l of lines) {
+          if (tocLines.length >= 35) break;
+          if (l.length >= 4 && l.length <= 120) tocLines.push(l);
+        }
+      } else {
+        break;
+      }
+    }
+  }
+
+  return tocLines.join('\n').slice(0, maxChars);
+}
+
+function buildLinesFromItems(items) {
+  if (!items.length) return [];
+  const sorted = [...items].sort((a, b) => {
     const yTol = Math.max(a.h, b.h) * 0.5;
     if (Math.abs(a.y - b.y) > yTol) return b.y - a.y;
     return a.x - b.x;
@@ -103,7 +306,7 @@ function rebuildReadingOrder(textContent) {
   let lastY = null;
   let lastH = 12;
 
-  for (const it of enriched) {
+  for (const it of sorted) {
     if (lastY == null) {
       current.push(it);
       lastY = it.y;
@@ -126,8 +329,151 @@ function rebuildReadingOrder(textContent) {
     }
   }
   if (current.length) lines.push(joinLine(current));
+  return lines.filter(Boolean);
+}
 
-  return lines.filter(Boolean).join('\n');
+function countDistinctLines(items) {
+  if (!items.length) return 0;
+  const ys = items.map((it) => it.y).sort((a, b) => b - a);
+  let count = 1;
+  let lastY = ys[0];
+  for (let i = 1; i < ys.length; i++) {
+    if (Math.abs(ys[i] - lastY) > 6) {
+      count += 1;
+      lastY = ys[i];
+    }
+  }
+  return count;
+}
+
+/**
+ * Detect a clean vertical gutter for two-column academic pages.
+ * Returns gutter X coordinate or null for single-column pages.
+ */
+function detectTwoColumnGutter(enriched) {
+  if (enriched.length < 12) return null;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const it of enriched) {
+    if (it.x < minX) minX = it.x;
+    if (it.x1 > maxX) maxX = it.x1;
+  }
+  const span = maxX - minX;
+  if (span < 200) return null;
+
+  let bestGutter = null;
+  let bestScore = Infinity;
+
+  const steps = 24;
+  for (let s = 0; s <= steps; s++) {
+    const g = minX + span * (0.38 + (0.24 * s) / steps);
+    let crossing = 0;
+    const left = [];
+    const right = [];
+    for (const it of enriched) {
+      if (it.x < g - 4 && it.x1 > g + 4) {
+        crossing += 1;
+      } else if (it.x1 <= g + 4) {
+        left.push(it);
+      } else {
+        right.push(it);
+      }
+    }
+    const crossRatio = crossing / enriched.length;
+    if (crossRatio > 0.18) continue;
+    if (left.length < enriched.length * 0.25 || right.length < enriched.length * 0.25) continue;
+
+    // Require genuine vertical overlap between left and right columns
+    const leftMinY = Math.min(...left.map((it) => it.y));
+    const leftMaxY = Math.max(...left.map((it) => it.y));
+    const rightMinY = Math.min(...right.map((it) => it.y));
+    const rightMaxY = Math.max(...right.map((it) => it.y));
+    const overlap = Math.min(leftMaxY, rightMaxY) - Math.max(leftMinY, rightMinY);
+    const totalY = Math.max(leftMaxY, rightMaxY) - Math.min(leftMinY, rightMinY);
+    if (totalY <= 0 || overlap / totalY < 0.35) continue;
+    if (countDistinctLines(left) < 4 || countDistinctLines(right) < 4) continue;
+
+    // Prefer minimal crossings and centered balance
+    const balancePenalty = Math.abs(left.length - right.length) / enriched.length;
+    const score = crossRatio * 3 + balancePenalty * 0.5;
+    if (score < bestScore) {
+      bestScore = score;
+      bestGutter = g;
+    }
+  }
+
+  return bestGutter;
+}
+
+/**
+ * Rebuild approximate reading order from pdf.js text items.
+ * Handles two-column academic articles cleanly without harming single-column layouts.
+ */
+export function rebuildReadingOrder(textContent) {
+  const items = (textContent?.items || []).filter((it) => it.str != null && it.str.trim().length > 0);
+  if (!items.length) return '';
+
+  // transform: [scaleX, skewY, skewX, scaleY, tx, ty]
+  const enriched = items.map((it) => {
+    const t = it.transform || [1, 0, 0, 1, 0, 0];
+    const h = Math.abs(t[3]) || it.height || 10;
+    const x = t[4];
+    const w = typeof it.width === 'number' && it.width > 0 ? it.width : it.str.length * (h * 0.48);
+    return {
+      str: it.str,
+      x,
+      x1: x + w,
+      y: t[5],
+      h,
+      hasEOL: !!it.hasEOL,
+    };
+  });
+
+  const gutter = detectTwoColumnGutter(enriched);
+  if (gutter == null) {
+    return buildLinesFromItems(enriched).join('\n');
+  }
+
+  const leftItems = [];
+  const rightItems = [];
+  const spanning = [];
+  for (const it of enriched) {
+    if (it.x < gutter - 4 && it.x1 > gutter + 4) {
+      spanning.push(it);
+    } else if (it.x1 <= gutter + 4) {
+      leftItems.push(it);
+    } else {
+      rightItems.push(it);
+    }
+  }
+
+  const colYs = [...leftItems, ...rightItems].map((it) => it.y);
+  const colTopY = Math.max(...colYs);
+  const colBottomY = Math.min(...colYs);
+
+  const headerItems = [];
+  const footerItems = [];
+  for (const it of spanning) {
+    if (it.y > colTopY + it.h * 0.5) {
+      headerItems.push(it);
+    } else if (it.y < colBottomY - it.h * 0.5) {
+      footerItems.push(it);
+    } else if ((it.x + it.x1) / 2 < gutter) {
+      leftItems.push(it);
+    } else {
+      rightItems.push(it);
+    }
+  }
+
+  const blocks = [
+    buildLinesFromItems(headerItems).join('\n'),
+    buildLinesFromItems(leftItems).join('\n'),
+    buildLinesFromItems(rightItems).join('\n'),
+    buildLinesFromItems(footerItems).join('\n'),
+  ].filter(Boolean);
+
+  return blocks.join('\n');
 }
 
 function joinLine(items) {
@@ -136,7 +482,8 @@ function joinLine(items) {
   for (let i = 1; i < items.length; i++) {
     const prev = items[i - 1];
     const cur = items[i];
-    const gap = cur.x - (prev.x + (prev.str.length * (prev.h * 0.45)));
+    const prevRight = prev.x1 ?? prev.x + prev.str.length * (prev.h * 0.45);
+    const gap = cur.x - prevRight;
     // crude space insertion when items are separated
     if (gap > prev.h * 0.15 || (!prev.str.endsWith(' ') && !cur.str.startsWith(' '))) {
       // only add space if neither side has whitespace at boundary
@@ -219,9 +566,21 @@ export async function extractDocument(arrayBuffer, {
     /* ignore */
   }
 
+  let pdfOutline = null;
+  try {
+    if (typeof pdf.getOutline === 'function') {
+      pdfOutline = await pdf.getOutline();
+    }
+  } catch {
+    /* ignore */
+  }
+
   onProgress?.({ stage: 'native', message: 'Extracting native text layer…', percent: 5 });
-  const nativePages = await extractNativeText(pdf, { onProgress });
+  const rawNativePages = await extractNativeText(pdf, { onProgress });
+  const pageOffset = detectPrintedPageOffset(rawNativePages);
+  const nativePages = cleanAcademicPageTexts(rawNativePages);
   const assessment = assessDocumentQuality(nativePages);
+  const tocOutline = extractTocOutline(nativePages, pdfOutline);
 
   let pageTexts = nativePages;
   let method = 'native';
@@ -444,6 +803,8 @@ export async function extractDocument(arrayBuffer, {
     method,
     quality: finalAssessment.quality,
     qualityScore: finalAssessment.qualityScore,
+    pageOffset,
+    tocOutline,
     stats: {
       ...(finalAssessment.stats || {}),
       ...(ocrSample
@@ -464,7 +825,7 @@ export async function extractDocument(arrayBuffer, {
   };
 }
 
-function pagesToMarkdown(pageTexts) {
+export function pagesToMarkdown(pageTexts) {
   return pageTexts
     .map((t, i) => `<!-- page ${i + 1} -->\n\n${(t || '').trim()}`)
     .join('\n\n---\n\n');
